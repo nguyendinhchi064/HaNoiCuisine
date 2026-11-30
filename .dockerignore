@@ -1,0 +1,14 @@
+# Allowlist build context (TD2): deny everything, re-include only what the
+# Dockerfile copies. The old image ran `COPY . .` with no .dockerignore, so
+# .env (database password, JWT and admin secrets) was baked into the image.
+*
+
+# Dependency lock (builder stage)
+!requirements.lock
+
+# Application package (runtime stage)
+!app/
+
+# Never send caches, even from inside a re-included directory.
+**/__pycache__
+**/*.py[cod]

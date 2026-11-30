@@ -5,11 +5,13 @@ from app.models import models
 from passlib.context import CryptContext
 import os
 
+from app.settings import read_secret
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
-JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
+# No default: a missing or short signing key stops the API at start-up.
+JWT_SECRET = read_secret("JWT_SECRET", min_length=32)
 JWT_ALG = os.getenv("JWT_ALG", "HS256")
 ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "600"))
 

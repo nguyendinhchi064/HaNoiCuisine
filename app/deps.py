@@ -1,13 +1,11 @@
-import os
 from fastapi import Depends, HTTPException, Security
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from jose import jwt, JWTError
 from sqlalchemy.orm import Session
 from app.database import get_db
 from app.models import models
-
-JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-me")
-JWT_ALG = os.getenv("JWT_ALG", "HS256")
+# One source for the signing key and algorithm (app.security).
+from app.security import JWT_ALG, JWT_SECRET
 
 bearer_scheme = HTTPBearer(auto_error=False)
 

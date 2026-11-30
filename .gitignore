@@ -37,3 +37,9 @@ dist/
 build/
 
 uv.lock
+# Docker delivery (never commit)
+secrets/
+backups/
+deploy/
+release/
+.venv-test/

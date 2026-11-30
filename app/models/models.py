@@ -59,7 +59,7 @@ class Place(Base):
     price_level = Column(SmallInteger)        # 1 = budget (street food / student-friendly) 2 = moderate 3 = pricey 4 = premium
     rating = Column(Numeric(2, 1))                
 
-    geom = Column(Geography(geometry_type="POINT", srid=4326))  # lon/lat
+    geom = Column(Geography(geometry_type="POINT", srid=4326, spatial_index=False))  # lon/lat
 
     # --- Sharing & publishing ---
     slug = Column(Text, unique=True)             
