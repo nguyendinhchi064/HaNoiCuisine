@@ -54,10 +54,11 @@ expect "api PID 1 has no effective capabilities" \
 expect_not "api cannot write its code (/srv/app)" "docker exec $api touch /srv/app/pwned"
 expect_not "api cannot write the root filesystem" "docker exec $api touch /pwned"
 expect "api can write its tmpfs /tmp" "docker exec $api sh -c 'touch /tmp/ok && rm /tmp/ok'"
-expect "db: postgres processes run as uid 999" \
-  "docker top $db -eo uid,comm | awk 'NR>1 && \$2==\"postgres\" && \$1==999' | grep -q ."
-expect_not "db: no postgres process runs as root" \
-  "docker top $db -eo uid,comm | awk 'NR>1 && \$2==\"postgres\" && \$1==0' | grep -q ."
+# docker top needs a PID column, else it errors (same lesson as TD5).
+db_procs="$(docker top "$db" -eo pid,uid,comm 2>&1 | awk 'NR>1 && $3=="postgres" {print $2}')"
+expect "db: postgres processes found ($(echo "$db_procs" | grep -c .))" "[ -n \"\$db_procs\" ]"
+expect "db: every postgres process runs as uid 999, none as root" \
+  "[ -n \"\$db_procs\" ] && echo \"\$db_procs\" | awk '\$1!=999{bad=1} END{exit bad}'"
 
 echo "== Networks (TD4)"
 expect "data network is internal" \
