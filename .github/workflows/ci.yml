@@ -54,7 +54,8 @@ jobs:
           cache: pip
           cache-dependency-path: requirements-dev.lock
       - name: Install hash-locked dependencies
-        run: python -m pip install --require-hashes --only-binary=:all: --requirement requirements-dev.lock
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: --requirement requirements-dev.lock
       - name: Lint (syntax errors and undefined names) and unit tests
         run: |
           set -Eeuo pipefail
