@@ -1,12 +1,24 @@
-import os, json, httpx
-from fastapi import HTTPException
-import redis
+import json
+import os
 
-_r = redis.Redis(
+import httpx
+import redis
+from fastapi import HTTPException
+
+from app.settings import read_secret
+
+# Redis is a disposable cache on the internal "data" network. It requires a
+# password (ACL file in the container); the API reads it from REDIS_PASSWORD_FILE.
+# Short timeouts: a slow cache must not hang a request or /readyz.
+redis_client = redis.Redis(
     host=os.getenv("REDIS_HOST", "redis"),
     port=int(os.getenv("REDIS_PORT", "6379")),
+    password=read_secret("REDIS_PASSWORD", required=False) or None,
+    socket_connect_timeout=2,
+    socket_timeout=2,
     decode_responses=True,
 )
+_r = redis_client  # backwards-compatible name
 
 def fetch_weather_cached(lat: float, lon: float, ttl_sec: int = 900) -> dict:
     key = f"weather:{round(lat,3)}:{round(lon,3)}"
@@ -14,7 +26,8 @@ def fetch_weather_cached(lat: float, lon: float, ttl_sec: int = 900) -> dict:
     if cached:
         return json.loads(cached)
 
-    api_key = os.getenv("OPENWEATHER_API_KEY", "").strip()
+    # Read at call time from OPENWEATHER_API_KEY_FILE (or the variable in local dev).
+    api_key = read_secret("OPENWEATHER_API_KEY", required=False)
     if not api_key:
         raise HTTPException(status_code=503, detail="OPENWEATHER_API_KEY is not set")
 

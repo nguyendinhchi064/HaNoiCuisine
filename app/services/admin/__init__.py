@@ -13,10 +13,11 @@ from app.services.admin.crud import (
     WeatherCacheAdmin,
     PlaceWeatherScoreAdmin,
 )
-import os
+from app.settings import read_secret
 
 def init_admin(app):
-    secret = os.getenv("ADMIN_SECRET", "foodmapisthebest")
+    # Signs the admin session cookie. No default value (was hard-coded).
+    secret = read_secret("ADMIN_SECRET", min_length=32)
     auth = AdminAuth(secret_key=secret)
 
     admin = Admin(app=app, engine=engine, authentication_backend=auth, base_url="/admin")

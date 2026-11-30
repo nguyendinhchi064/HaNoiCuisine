@@ -1,38 +1,45 @@
 [project]
-requires-python = ">=3.9"
-name = "Tim-do-an-dua-theo-thoi-tiet"
-version = "0.1.0"
-description = "A Foodmap based on the weather"
+requires-python = ">=3.11"
+name = "hanoicuisine"
+version = "0.2.0"
+description = "A Hanoi food map that suggests dishes from the weather"
 authors = [
     { name = "Nguyen Dinh Chi", email = "nguyendinh246@gmail.com" },
 ]
+# Single source of truth for dependencies. Direct dependencies are pinned
+# here; scripts/lock-deps.sh resolves them (and every transitive package)
+# into hash-locked files:
+#   requirements.lock      runtime only  -> copied into the Docker image
+#   requirements-dev.lock  runtime + dev -> CI and local tests
 dependencies = [
-    "fastapi>=0.103.0",
-    "uvicorn==0.23.2",
-    "pydantic>=2.0.0",
-    "requests>=2.32.0",
-    "loguru>=0.7.0",
-    "joblib>=1.2.0",
-    "scikit-learn>=1.1.3",
-    "pandas>=2.2.3",
-    "httpx>=0.27.0"
+    "fastapi==0.116.1",
+    "uvicorn==0.35.0",
+    "sqlalchemy==2.0.41",
+    "geoalchemy2==0.15.2",
+    "psycopg[binary]==3.2.9",
+    "redis==5.2.1",
+    "httpx==0.28.1",
+    "requests==2.32.4",
+    "passlib[bcrypt]==1.7.4",
+    "bcrypt==4.0.1",
+    "python-jose[cryptography]==3.4.0",
+    "email-validator==2.2.0",
+    "python-multipart==0.0.20",
+    "sqladmin==0.18.0",
+    "jinja2==3.1.6",
+    "itsdangerous==2.2.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.2",
-    "black>=24.3",
-    "autopep8>=2.0.0",
-    "ipdb>=0.13.0",
-    "pylint>=3.0.0"
-]
-aws = [
-    "mangum>=0.17.0"
+    "pytest==8.4.1",
+    "ruff==0.12.5",
+    "pyyaml==6.0.2",
 ]
 
 [tool.black]
 line-length = 88
-target-version = ['py39', 'py310', 'py311']
+target-version = ['py311', 'py312']
 include = '\.pyi?$'
 exclude = '''
 /(

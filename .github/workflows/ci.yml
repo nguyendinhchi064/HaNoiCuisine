@@ -1,24 +1,196 @@
-name: CI
+name: Container delivery
 
+# One pipeline replaces the two duplicated workflows (ci.yaml + ci.yml) that
+# only ran `compileall` with unpinned actions.
+# - pull_request:      validate only (tests + policy). Never publishes.
+# - push to main:      validate -> publish ONE image tagged with the Git SHA
+#                      -> SBOM + scan of that exact digest -> release artifact.
+# - workflow_dispatch: same as a push, on demand.
+# Nothing here deploys: a human approves a digest, then the host pulls it.
 on:
-  push:
   pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/ci.yml
+      - .dockerignore
+      - Dockerfile
+      - app/**
+      - compose.yaml
+      - nginx/**
+      - db/**
+      - pyproject.toml
+      - requirements*.lock
+      - scripts/**
+      - tests/**
+      - versions.env
+  workflow_dispatch:
+
+# Default for every job: read the source, nothing else.
+permissions:
+  contents: read
+
+concurrency:
+  group: container-delivery-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  APP_VERSION: 0.2.0
 
 jobs:
-  app-checks:
+  validate:
+    name: Tests and delivery policy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.11"
-
-      - name: Install deps
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.lock
+      - name: Install hash-locked dependencies
+        run: python -m pip install --require-hashes --only-binary=:all: --requirement requirements-dev.lock
+      - name: Lint (syntax errors and undefined names) and unit tests
         run: |
-          python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; else pip install fastapi uvicorn sqlalchemy geoalchemy2 psycopg2-binary pydantic passlib[bcrypt] python-jose[cryptography] sqladmin; fi
+          set -Eeuo pipefail
+          python -m compileall -q app tests
+          ruff check --select E9,F63,F7,F82 app tests scripts
+          python -m pytest -q
+      - name: Check shell syntax of the runbooks
+        run: for f in scripts/*.sh; do bash -n "$f"; done
+      - name: Policy - reject dangerous Compose / Dockerfile / context definitions
+        run: |
+          set -Eeuo pipefail
+          set -a; . ./versions.env; set +a
+          # Parse-only placeholder: the real API digest exists only after publish.
+          HANOI_API_IMAGE="ghcr.io/placeholder/hanoicuisine/api@sha256:$(printf '0%.0s' {1..64})" \
+            docker compose config --format json > /tmp/compose-model.json
+          python scripts/check_definitions.py /tmp/compose-model.json Dockerfile .dockerignore
+      - name: Policy self-test - every deliberate violation must be rejected
+        run: python scripts/check_definitions.py --self-test /tmp/compose-model.json Dockerfile .dockerignore
 
-      # Quick sanity check (no DB, no server start)
-      - name: Compile sources
-        run: python -m compileall -q app
+  publish:
+    name: Build and publish one image
+    needs: validate
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # The ONLY job allowed to write packages.
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.ref.outputs.image }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Resolve names and the pinned base image
+        id: names
+        run: |
+          set -Eeuo pipefail
+          . ./versions.env
+          echo "repo=ghcr.io/${GITHUB_REPOSITORY,,}/api" >> "$GITHUB_OUTPUT"
+          echo "python_image=${PYTHON_IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "source_url=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" >> "$GITHUB_OUTPUT"
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - name: Log in to GHCR with the short-lived job token
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push, tagged with the full Git SHA
+        id: build
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.names.outputs.repo }}:${{ github.sha }}
+          build-args: |
+            PYTHON_IMAGE=${{ steps.names.outputs.python_image }}
+            GIT_SHA=${{ github.sha }}
+            APP_VERSION=${{ env.APP_VERSION }}
+            SOURCE_URL=${{ steps.names.outputs.source_url }}
+      - name: Record the immutable reference
+        id: ref
+        run: |
+          set -Eeuo pipefail
+          image="${{ steps.names.outputs.repo }}@${{ steps.build.outputs.digest }}"
+          case "$image" in ghcr.io/*@sha256:*) ;; *) echo "No digest: $image"; exit 1;; esac
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "Published \`$image\` from ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+
+  release-evidence:
+    name: SBOM, scan and release artifact for the exact digest
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: SBOM and filtered vulnerability scan of the exact digest
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          . ./versions.env
+          mkdir -p release
+          scan() { docker run --rm -e TRIVY_USERNAME -e TRIVY_PASSWORD \
+                     -v "$PWD/release:/out" "$TRIVY_IMAGE" image "$@" "$IMAGE"; }
+          scan --format cyclonedx --output /out/sbom.cdx.json
+          scan --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
+               --format json --output /out/vulnerabilities.json
+          docker run --rm "$TRIVY_IMAGE" --version > release/scanner-version.txt
+      - name: Apply the scan policy (fail on any fixable CRITICAL)
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PY' | tee release/scan-policy.txt
+          import json
+          v = json.load(open("release/vulnerabilities.json"))
+          rows = [x for r in v.get("Results", []) or [] for x in r.get("Vulnerabilities", []) or []]
+          crit = sorted({x["VulnerabilityID"] for x in rows if x["Severity"] == "CRITICAL"})
+          high = sorted({x["VulnerabilityID"] for x in rows if x["Severity"] == "HIGH"})
+          print(f"fixed_critical={len(crit)} {' '.join(crit)}")
+          print(f"fixed_high={len(high)} {' '.join(high)}")
+          print("policy=FAIL (fixed CRITICAL present)" if crit else
+                "policy=PASS-WITH-REVIEW (no fixed CRITICAL; fixed HIGH need human triage)")
+          raise SystemExit(1 if crit else 0)
+          PY
+      - name: Write the release record and checksums
+        env:
+          IMAGE: ${{ needs.publish.outputs.image }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -Eeuo pipefail
+          {
+            echo "image=$IMAGE"
+            echo "git_sha=$GITHUB_SHA"
+            echo "app_version=$APP_VERSION"
+            echo "run_url=$RUN_URL"
+            echo "created_at_utc=$(date -u +%FT%TZ)"
+          } > release/release.env
+          (cd release && sha256sum release.env sbom.cdx.json vulnerabilities.json scan-policy.txt scanner-version.txt > artifact-checksums.sha256)
+          cat release/release.env >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the release artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+          retention-days: 30

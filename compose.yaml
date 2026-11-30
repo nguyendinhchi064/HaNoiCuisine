@@ -1,0 +1,230 @@
+name: hanoicuisine
+
+# HaNoiCuisine - production-style stack (Docker DevOps labs TD1-TD6 applied).
+#
+#   browser --127.0.0.1:8088--> proxy --(edge)--> api --(data, internal)--> db (PostGIS)
+#                                                  |                    \-> redis (cache)
+#                                                  \--(edge: Internet)--> OpenWeather, Nominatim
+#
+# * Only the proxy publishes a port, and only on loopback. PostgreSQL and
+#   Redis were published on 0.0.0.0 before: anyone on the same Wi-Fi could
+#   reach them (Redis had no password at all).
+# * "data" is internal: PostgreSQL and Redis have no route to the Internet,
+#   and the proxy cannot even resolve their names.
+# * The API is on "edge" too because it must call OpenWeather and Nominatim.
+# * Secrets live in three Docker-owned volumes created by scripts/bootstrap.sh,
+#   each mounted read-only ONLY into the services that need it.
+#
+# Always start it through the wrapper (it loads the digests in versions.env):
+#   bash scripts/compose.sh up -d --build
+
+x-labels: &labels
+  app: hanoicuisine
+
+# TD5 least-privilege baseline (proxy, api, redis).
+x-hardened: &hardened
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - "no-new-privileges:true"
+
+services:
+  proxy:
+    image: "${NGINX_IMAGE:?Run through scripts/compose.sh (loads versions.env)}"
+    labels: *labels
+    <<: *hardened
+    user: "101:101"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    ports:
+      # The ONLY host publication, loopback only (literal, never a variable).
+      # 8088 so it does not clash with the course lab stack on 8080.
+      - "127.0.0.1:${HANOI_HTTP_PORT:-8088}:8080"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    networks:
+      - edge
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/nginx-health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    restart: unless-stopped
+    stop_grace_period: 10s
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+
+  api:
+    # Development: built locally from the Dockerfile (default tag below).
+    # Release (TD6): HANOI_API_IMAGE=ghcr.io/...@sha256:... and --no-build.
+    build:
+      context: .
+      args:
+        APP_VERSION: "${APP_VERSION:-0.2.0-local}"
+        GIT_SHA: "${GIT_SHA:-local}"
+    image: "${HANOI_API_IMAGE:-hanoicuisine-api:local}"
+    labels: *labels
+    <<: *hardened
+    user: "10001:10001"
+    # Supplementary group allowed to read the 0440 secret files.
+    group_add:
+      - "20001"
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: foodmap
+      DB_USER: app
+      # Only *_FILE paths here, never values: `docker inspect` shows nothing secret.
+      DB_PASSWORD_FILE: /run/secrets/db/db_password
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      REDIS_PASSWORD_FILE: /run/secrets/app/redis_password
+      JWT_SECRET_FILE: /run/secrets/app/jwt_secret
+      ADMIN_SECRET_FILE: /run/secrets/app/admin_secret
+      OPENWEATHER_API_KEY_FILE: /run/secrets/app/openweather_api_key
+      GEOCODER_UA: "${GEOCODER_UA:-HaNoiCuisine/0.2 (ESILV student project; contact: nguyendinh246@gmail.com)}"
+    volumes:
+      - db-secret:/run/secrets/db:ro
+      - app-secret:/run/secrets/app:ro
+    # No `./:/app` bind mount any more: the container runs the code baked into
+    # the image, exactly what CI scanned - not whatever is on my laptop.
+    expose:
+      - "8000"
+    networks:
+      - edge
+      - data
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      # Readiness (DB + Redis), so the proxy only starts when the API is usable.
+      test: ["CMD", "python", "-c", "import sys, urllib.request; r = urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2); sys.exit(0 if r.status == 200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 384m
+    cpus: 0.75
+    pids_limit: 128
+
+  db:
+    image: "${POSTGIS_IMAGE:?POSTGIS_IMAGE is empty: run bash scripts/pin-images.sh}"
+    labels: *labels
+    environment:
+      POSTGRES_DB: foodmap
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD_FILE: /run/secrets/db/db_password
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - db-secret:/run/secrets/db:ro
+      # pg_trgm + unaccent; runs only on an empty data volume. The broken
+      # 002_indexes.sql (indexes before the table, then DROP TABLE) was removed:
+      # the same indexes are declared on the SQLAlchemy model.
+      - ./db/init/001_extensions.sql:/docker-entrypoint-initdb.d/001_extensions.sql:ro
+    networks:
+      - data
+    # Documented TD5 EXCEPTION: the entrypoint starts as root to fix data-dir
+    # ownership, then drops to the postgres user (UID 999) with gosu. It keeps
+    # only the five capabilities that needs; the root filesystem stays writable.
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    healthcheck:
+      # TCP on 127.0.0.1: the temporary init server listens on the Unix socket
+      # only, so this passes only for the final server (TD3 lesson).
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 30s
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 200
+
+  redis:
+    image: "${REDIS_IMAGE:?REDIS_IMAGE is empty: run bash scripts/pin-images.sh}"
+    labels: *labels
+    <<: *hardened
+    # Runs directly as the image's redis user: the entrypoint skips its
+    # root-only chown/su-exec step, so no capability is needed.
+    user: "999:1000"
+    command:
+      - redis-server
+      # Password via an ACL file (only a SHA-256 of the password is stored),
+      # so the password never appears in the command line or in `ps`.
+      - --aclfile
+      - /run/secrets/redis/users.acl
+      # Pure cache: no persistence, bounded memory.
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 64mb
+      - --maxmemory-policy
+      - allkeys-lru
+    tmpfs:
+      - /data:size=8m,mode=1777
+      - /tmp:size=8m,mode=1777
+    volumes:
+      - redis-secret:/run/secrets/redis:ro
+    networks:
+      - data
+    healthcheck:
+      # Without the password Redis must answer NOAUTH: proves it is up AND
+      # that authentication is enforced, without giving it the plain password.
+      test: ["CMD-SHELL", "redis-cli -h 127.0.0.1 ping 2>&1 | grep -qE 'PONG|NOAUTH'"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    stop_grace_period: 10s
+    mem_limit: 128m
+    cpus: 0.25
+    pids_limit: 64
+
+networks:
+  # Browser-facing hop + outbound Internet for the API. Normal bridge.
+  edge:
+    labels: *labels
+  # API <-> PostgreSQL / Redis. Internal: no route outside Docker.
+  data:
+    internal: true
+    labels: *labels
+
+# All EXTERNAL (created by scripts/bootstrap.sh): Compose attaches them but
+# never creates or deletes them - even `docker compose down -v` keeps the data.
+volumes:
+  pgdata:
+    name: hanoicuisine_pgdata
+    external: true
+  db-secret:        # db_password                    -> db, api
+    name: hanoicuisine_db-secret
+    external: true
+  app-secret:       # jwt, admin, redis pw, weather  -> api only
+    name: hanoicuisine_app-secret
+    external: true
+  redis-secret:     # users.acl (hashed password)    -> redis only
+    name: hanoicuisine_redis-secret
+    external: true

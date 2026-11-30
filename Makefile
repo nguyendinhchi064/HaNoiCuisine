@@ -1,71 +1,47 @@
+# HaNoiCuisine - Docker runbook shortcuts. Every target calls a script in scripts/.
 SHELL := /bin/bash
+DUMP ?=
 
-# Defaults
-TIMEOUT     ?= 60
-MODEL_PATH  ?= ./ml/model/
-MODEL_NAME  ?= model.pkl
+.PHONY: help lock pin bootstrap up seed verify ps logs down backup restore-test test policy clean
 
-# Detect uv (empty if not installed)
-UV := $(shell command -v uv 2>/dev/null)
+help:
+	@echo "First time:  make lock pin bootstrap up seed verify"
+	@echo "Daily:       make up | ps | logs | down"
+	@echo "Data:        make backup ; make restore-test DUMP=backups/<file>.dump"
+	@echo "Checks:      make test policy verify"
 
-.PHONY: all clean test install run deploy down generate_dot_env venv ensure_uv
-
-all: clean test
-
-# ---- Tooling / env ----------------------------------------------------------
-ensure_uv:
-ifeq ($(UV),)
-	@echo "uv not found — installing with pip..."
-	python -m pip install --upgrade pip
-	python -m pip install uv
-	$(eval UV := $(shell command -v uv 2>/dev/null))
-endif
-
-venv: ensure_uv
-ifeq ($(UV),)
-	@echo "Creating .venv via stdlib venv (no uv available)"
-	python -m venv .venv
-	. .venv/bin/activate && python -m pip install --upgrade pip
-else
-	@echo "Creating .venv via uv"
-	uv venv .venv
-endif
-
-install: generate_dot_env venv
-ifeq ($(UV),)
-	. .venv/bin/activate && pip install -e ".[dev]"
-else
-	uv pip install --python .venv/bin/python -e ".[dev]"
-endif
-
-test: install
-ifeq ($(UV),)
-	. .venv/bin/activate && pytest tests -vv --show-capture=all
-else
-	uv run --python .venv/bin/python pytest tests -vv --show-capture=all
-endif
-
-run: install
-	# Adjust module path below if your ASGI app is at app.main:app
-ifeq ($(UV),)
-	PYTHONPATH=app/ . .venv/bin/activate && uvicorn app.main:app --reload --host 0.0.0.0 --port 8080
-else
-	PYTHONPATH=app/ uv run --python .venv/bin/python uvicorn app.main:app --reload --host 0.0.0.0 --port 8080
-endif
-
-deploy: generate_dot_env
-	docker compose build
-	docker compose up -d
-
-down:
-	docker compose down
-
-generate_dot_env:
-	@if [[ ! -e .env ]]; then cp .env.example .env; fi
-
+lock:          ## hash-locked requirements from pyproject.toml (needs uv + Internet)
+	bash scripts/lock-deps.sh
+pin:           ## resolve PostGIS/Redis tags to digests in versions.env
+	bash scripts/pin-images.sh
+bootstrap:     ## external volumes + secrets (never regenerated)
+	bash scripts/bootstrap.sh
+up:            ## build the API locally and start the stack, wait for health
+	GIT_SHA=$$(git rev-parse HEAD) bash scripts/compose.sh up -d --build --wait
+seed:          ## load the 10 sample Hanoi places
+	bash scripts/seed-places.sh
+verify:        ## runtime contract + HTTP smoke + persistence across recreation
+	bash scripts/verify.sh --persistence
+ps:
+	bash scripts/compose.sh ps
+logs:
+	bash scripts/compose.sh logs --tail=100 -f
+down:          ## stop and remove containers (external volumes keep the data)
+	bash scripts/compose.sh down
+backup:
+	bash scripts/backup.sh
+restore-test:
+	bash scripts/restore-test.sh $(DUMP)
+test:          ## unit tests in a local venv from the hash-locked dev requirements
+	python3 -m venv .venv-test
+	.venv-test/bin/pip install --quiet --require-hashes --only-binary=:all: -r requirements-dev.lock
+	.venv-test/bin/python -m pytest -q
+policy:        ## same policy check + self-test as CI
+	set -a; . ./versions.env; set +a; \
+	HANOI_API_IMAGE="ghcr.io/placeholder/hanoicuisine/api@sha256:$$(printf "0%.0s" {1..64})" \
+	  docker compose config --format json > /tmp/hanoi-model.json; \
+	python3 scripts/check_definitions.py /tmp/hanoi-model.json Dockerfile .dockerignore; \
+	python3 scripts/check_definitions.py --self-test /tmp/hanoi-model.json Dockerfile .dockerignore
 clean:
-	@find . -name '*.pyc' -delete
-	@find . -name '__pycache__' -exec rm -rf {} +
-	@find . -name 'Thumbs.db' -delete
-	@find . -name '*~' -delete
-	rm -rf .cache build dist *.egg-info htmlcov .tox/ docs/_build .venv
+	find . -name '__pycache__' -prune -exec rm -rf {} +
+	rm -rf .pytest_cache .venv-test build dist *.egg-info

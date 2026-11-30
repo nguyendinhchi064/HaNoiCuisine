@@ -1,13 +1,18 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
-import os
 
+from app.settings import database_url
 
-DATABASE_URL = os.getenv("DATABASE_URL", "postgresql+psycopg://app:secret@localhost:5432/foodmap")
-
-
-engine = create_engine(DATABASE_URL, pool_pre_ping=True)
+# No default URL with a hard-coded password: settings.database_url() builds it
+# from DB_* variables and the DB_PASSWORD_FILE secret, or fails loudly.
+# connect_timeout keeps /readyz and start-up bounded when PostgreSQL is down.
+engine = create_engine(
+    database_url(),
+    pool_pre_ping=True,
+    connect_args={"connect_timeout": 3},
+)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+
 
 def get_db():
     db = SessionLocal()

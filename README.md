@@ -1,131 +1,91 @@
 # HaNoiCuisine
 
-A Foodmap based on the weather
+A food map of Hanoi that suggests dishes and nearby places from the current
+weather (FastAPI + PostgreSQL/PostGIS + Redis, OpenWeather and Nominatim).
 
-## Development Requirements
-
-- Python 3.11+
-- Uv (Python Package Manager)
-
-### M.L Model Environment
-
-```sh
-MODEL_PATH=./ml/model/
-MODEL_NAME=model.pkl
+```
+browser ──127.0.0.1:8088──▶ proxy (nginx, UID 101)
+                              │ edge network
+                              ▼
+                            api (FastAPI, UID 10001) ──edge──▶ OpenWeather / Nominatim
+                              │ data network (internal: no Internet)
+                     ┌────────┴────────┐
+                     ▼                 ▼
+               db (PostGIS)      redis (cache, ACL password)
+               external volume   no persistence
 ```
 
-### Update `/predict`
+The container setup applies the ESILV *Docker DevOps Foundations* labs
+(TD1–TD6). Why each choice was made: [docs/DOCKER.md](docs/DOCKER.md).
 
-To update your machine learning model, add your `load` and `method` [change here](app/api/routes/predictor.py#L19) at `predictor.py`
+## Run it (Docker)
 
-## Installation
+Requirements: Docker Engine with Compose v2, `uv` (only to regenerate the
+dependency locks), Linux/WSL on amd64.
 
 ```sh
-python -m venv venv
-source venv/bin/activate
-make install
+# one time
+bash scripts/lock-deps.sh     # hash-locked requirements (needs Internet)
+bash scripts/pin-images.sh    # PostGIS + Redis digests into versions.env
+bash scripts/bootstrap.sh     # external volumes + generated secrets (asks for the OpenWeather key)
+
+# start, load sample data, check everything
+make up                       # = bash scripts/compose.sh up -d --build --wait
+make seed                     # 10 sample places
+make verify                   # runtime contract + persistence test
 ```
 
-## Runnning Localhost
+Then open <http://127.0.0.1:8088/docs> (API) or <http://127.0.0.1:8088/admin>.
 
-`make run`
+| Task | Command |
+|---|---|
+| Status / logs | `make ps` / `make logs` |
+| Stop (data kept) | `make down` |
+| Backup + checksum | `make backup` |
+| Prove a backup restores | `make restore-test DUMP=backups/<file>.dump` |
+| Unit tests | `make test` |
+| Delivery policy (as in CI) | `make policy` |
+| Deploy a CI-published digest | `bash scripts/deploy.sh ghcr.io/...@sha256:...` |
+| Roll back | `bash scripts/deploy.sh --rollback` |
 
-## Deploy app
+Always use `scripts/compose.sh` (or `make`) instead of plain `docker compose`:
+it loads the pinned image digests from `versions.env`.
 
-`make deploy`
+## Configuration
 
-## Running Tests
+Non-secret settings: see `.env.example` (`HANOI_HTTP_PORT`, `GEOCODER_UA`).
 
-`make test`
+Secrets are **never** in `.env`, `compose.yaml` or the image. The API reads
+them from files (`*_FILE` variables) mounted read-only from Docker volumes:
 
-## Access Swagger Documentation
+| Secret | File | Used by |
+|---|---|---|
+| Database password | `/run/secrets/db/db_password` | db, api |
+| JWT signing key (≥ 32 chars) | `/run/secrets/app/jwt_secret` | api |
+| Admin session key (≥ 32 chars) | `/run/secrets/app/admin_secret` | api |
+| Redis password | `/run/secrets/app/redis_password` | api |
+| OpenWeather API key | `/run/secrets/app/openweather_api_key` | api |
+| Redis ACL (SHA-256 of the password) | `/run/secrets/redis/users.acl` | redis |
 
-> <http://localhost:8080/docs>
+To change the OpenWeather key: `bash scripts/bootstrap.sh --openweather-key`,
+then `bash scripts/compose.sh restart api`.
 
-## Access Redocs Documentation
+## Local development without Docker
 
-> <http://localhost:8080/redoc>
+```sh
+python3 -m venv .venv && .venv/bin/pip install --require-hashes -r requirements-dev.lock
+export DATABASE_URL=postgresql+psycopg://app:<password>@127.0.0.1:5432/foodmap
+export JWT_SECRET=<32+ random chars> ADMIN_SECRET=<32+ random chars>
+.venv/bin/uvicorn app.main:app --reload --port 8000
+```
 
-## Project structure
+`DATABASE_URL` and the plain variables are for local development only; the
+container stack uses the `*_FILE` secrets.
 
-Files related to application are in the `app` or `tests` directories.
-Application parts are:
+## Operational endpoints
 
-    app
-    |
-    | # Fast-API stuff
-    ├── api                 - web related stuff.
-    │   └── routes          - web routes.
-    ├── core                - application configuration, startup events, logging.
-    ├── models              - pydantic models for this application.
-    ├── services            - logic that is not just crud related.
-    ├── main-aws-lambda.py  - [Optional] FastAPI application for AWS Lambda creation and configuration.
-    └── main.py             - FastAPI application creation and configuration.
-    |
-    | # ML stuff
-    ├── data             - where you persist data locally
-    │   ├── interim      - intermediate data that has been transformed.
-    │   ├── processed    - the final, canonical data sets for modeling.
-    │   └── raw          - the original, immutable data dump.
-    │
-    ├── notebooks        - Jupyter notebooks. Naming convention is a number (for ordering),
-    |
-    ├── ml               - modelling source code for use in this project.
-    │   ├── __init__.py  - makes ml a Python module
-    │   ├── pipeline.py  - scripts to orchestrate the whole pipeline
-    │   │
-    │   ├── data         - scripts to download or generate data
-    │   │   └── make_dataset.py
-    │   │
-    │   ├── features     - scripts to turn raw data into features for modeling
-    │   │   └── build_features.py
-    │   │
-    │   └── model        - scripts to train models and make predictions
-    │       ├── predict_model.py
-    │       └── train_model.py
-    │
-    └── tests            - pytest
-
-## GCP
-
-Deploying inference service to Cloud Run
-
-### Authenticate
-
-1. Install `gcloud` cli
-2. `gcloud auth login`
-3. `gcloud config set project <PROJECT_ID>`
-
-### Enable APIs
-
-1. Cloud Run API
-2. Cloud Build API
-3. IAM API
-
-### Deploy to Cloud Run
-
-1. Run `gcp-deploy.sh`
-
-### Clean up
-
-1. Delete Cloud Run
-2. Delete Docker image in GCR
-
-## AWS
-
-Deploying inference service to AWS Lambda
-
-### Authenticate
-
-1. Install `awscli` and `sam-cli`
-2. `aws configure`
-
-### Deploy to Lambda
-
-1. Run `sam build`
-2. Run `sam deploy --guiChange this portion for other types of models
-
-## Add the correct type hinting when completed
-
-`aws cloudformation delete-stack --stack-name <STACK_NAME_ON_CREATION>`
-
+| Endpoint | Meaning |
+|---|---|
+| `GET /healthz` | liveness (process only), used by the image `HEALTHCHECK` |
+| `GET /readyz` | readiness: PostgreSQL and Redis reachable (503 otherwise) |
+| `GET /version` | version + Git SHA, equal to the image's OCI labels |
