@@ -22,9 +22,11 @@ dependencies = [
     "requests==2.32.4",
     "passlib[bcrypt]==1.7.4",
     "bcrypt==4.0.1",
-    "python-jose[cryptography]==3.4.0",
+    "python-jose[cryptography]==3.5.0",
+    # Trivy triage 2026-11-30 (docs/TRIAGE.md): pyasn1 0.4.8 had 8 fixed HIGH CVEs.
+    "pyasn1>=0.6.5",
     "email-validator==2.2.0",
-    "python-multipart==0.0.20",
+    "python-multipart==0.0.30",
     "sqladmin==0.18.0",
     "jinja2==3.1.6",
     "itsdangerous==2.2.0",
