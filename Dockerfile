@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
 # Base image pinned by DIGEST (TD1/TD2): the same bytes on every build.
-# Same value as PYTHON_IMAGE in versions.env (course-approved digest).
-ARG PYTHON_IMAGE=python:3.12-slim@sha256:44ff437bba879d4941b710a369a8f19266aea34b29002807f0c487fabc9eec9b
+# Same value as PYTHON_IMAGE in versions.env (refreshed for security fixes).
+ARG PYTHON_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # ---------------------------------------------------------------------------
 # Stage 1 - builder: install ONLY the hash-locked runtime dependencies.

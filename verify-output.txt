@@ -1,0 +1,49 @@
+== Publication (only the proxy, only on loopback)
+PASS  proxy publishes 127.0.0.1:8088
+PASS  api publishes no host port
+PASS  db publishes no host port
+PASS  redis publishes no host port
+== HTTP through the proxy
+PASS  GET /healthz = 200
+PASS  GET /readyz  = 200 (database + redis ok)
+PASS  /version git_sha (81c108fabda7153110e93efaaf1ad7f5d89894ca) = image label revision (81c108fabda7153110e93efaaf1ad7f5d89894ca)
+PASS  nginx hides its version
+PASS  uvicorn server header removed
+== Hardening (TD5)
+PASS  proxy: read-only root filesystem
+PASS  proxy: cap_drop ALL
+PASS  proxy: no-new-privileges
+PASS  proxy: memory limit set
+PASS  api: read-only root filesystem
+PASS  api: cap_drop ALL
+PASS  api: no-new-privileges
+PASS  api: memory limit set
+PASS  redis: read-only root filesystem
+PASS  redis: cap_drop ALL
+PASS  redis: no-new-privileges
+PASS  redis: memory limit set
+PASS  api runs as uid 10001
+PASS  api PID 1 has no effective capabilities
+PASS  api cannot write its code (/srv/app)
+PASS  api cannot write the root filesystem
+PASS  api can write its tmpfs /tmp
+PASS  db: postgres processes found (7)
+PASS  db: every postgres process runs as uid 999, none as root
+== Networks (TD4)
+PASS  data network is internal
+PASS  proxy is not on the data network
+PASS  db has no route to the Internet
+PASS  api can reach OpenWeather (needs edge egress)
+PASS  proxy cannot resolve db
+== Secrets (TD3)
+PASS  no secret VALUE in the api environment
+PASS  api env holds *_FILE paths only
+PASS  redis cannot see app or db secrets
+PASS  db cannot see app secrets
+PASS  redis rejects unauthenticated clients (NOAUTH)
+PASS  no .env or secrets inside the image
+== Persistence: a user survives an API container recreation
+PASS  register marker-1796076935@example.com
+PASS  api container was recreated
+PASS  login still works after recreation (data in the external volume)
+== Result: 42 passed, 0 failed
